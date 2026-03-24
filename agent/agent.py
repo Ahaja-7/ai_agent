@@ -1,7 +1,8 @@
-from langchain.agents import initialize_agent, Tool
+from langchain.agents import create_react_agent, AgentExecutor, Tool
 from langchain_community.llms import Ollama
 from langchain.callbacks.base import BaseCallbackHandler
 from langchain.schema import AgentAction
+from langchain.prompts import PromptTemplate
 from typing import Dict, Any
 
 from agent.tools import calculator, search_web
@@ -36,9 +37,6 @@ class DBLoggingCallbackHandler(BaseCallbackHandler):
         print(f"[END] result: {response}")
 
 
-# Llama 모델 연결
-llm = Ollama(model="llama3")
-
 tools = [
     Tool(
         name="Calculator",
@@ -52,15 +50,51 @@ tools = [
     )
 ]
 
-agent = initialize_agent(
-    tools,
-    llm,
-    agent="zero-shot-react-description",
-    verbose=True,
-    max_iterations=3
-)
-
 
 def run_agent(query: str):
+    """에이전트를 실행합니다. LLM과 AgentExecutor를 함수 내부에서 초기화하여
+    서버 시작 시 Ollama 연결 실패로 인한 크래시를 방지합니다."""
     handler = DBLoggingCallbackHandler()
-    return agent.invoke({"input": query}, callbacks=[handler])
+
+    try:
+        llm = Ollama(model="llama3").bind(stop=["\nObservation:"])
+        llm = Ollama(model="llama3").bind(stop=["\nObservation:"])
+        prompt = PromptTemplate.from_template(
+"""Answer the following questions as best you can. You have access to the following tools:
+
+{tools}
+
+Use the following format:
+
+Question: the input question you must answer
+Thought: you should always think about what to do
+Action: the action to take, should be one of [{tool_names}]
+Action Input: the input to the action
+Observation: the result of the action
+... (this Thought/Action/Action Input/Observation can repeat N times)
+Thought: I now know the final answer
+Final Answer: the final answer to the original input question
+
+Begin!
+
+Question: {input}
+Thought:{agent_scratchpad}""")
+
+        agent_executor = AgentExecutor(
+            agent=agent,
+            tools=tools,
+            verbose=True,
+            max_iterations=10,  # 3 → 10으로 증가
+            max_execution_time=30,  # 30초 시간 제한 추가
+            handle_parsing_errors=True,
+            early_stopping_method="generate"  # 한계 도달 시 강제로 Final Answer 생성
+        )
+
+        return agent_executor.invoke(
+            {"input": query},
+            config={"callbacks": [handler]}
+        )
+
+    except Exception as e:
+        print(f"[ERROR] 에이전트 실행 중 오류 발생: {e}")
+        return {"output": f"에이전트 오류: {str(e)}"}
